@@ -1,0 +1,20 @@
+HOW TO BUILD PhoenixRC_Launcher.exe
+
+1. Install Python from https://python.org (check "Add to PATH" during install)
+
+2. Open Command Prompt and run:
+      pip install pyinstaller
+
+3. Put launcher.py in any folder, then run:
+      pyinstaller --onefile --windowed --name PhoenixSimRevived launcher.py
+
+4. Your exe will be in the "dist" folder.
+
+5. Copy PhoenixSimRevived.exe into the same folder as Simulator.exe.
+
+USAGE
+=====
+- Make sure your controller is connected. For something like the SPMA5000, XOutput or Joystick Gremlin seems to be the best way to use it)
+- Run PhoenixRC_Launcher.exe
+- Pick your controller
+- Click Launch, and enjoy!
