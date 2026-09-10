@@ -46,7 +46,12 @@ def patch_exe(exe_path, vid, pid):
 def get_controllers():
     try:
         # Get ALL HID devices plus their BusReportedDeviceDesc
+        # Buffer size increased as safeguard against PowerShell wrapping and breaking JSON parsing
+        # Encoding enforced to prevent special characters in e g vendor names breaking the parsing
         cmd = ('powershell -NoProfile -Command "'
+               "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+               "$OutputEncoding = [System.Text.Encoding]::UTF8; "
+               "try { $Host.UI.RawUI.BufferSize = New-Object Management.Automation.Host.Size(8192,50) } catch {}; "
                "$devices = Get-PnpDevice -Class HIDClass | Where-Object {$_.Status -eq 'OK'}; "
                "$out = foreach ($d in $devices) { "
                "  $desc = (Get-PnpDeviceProperty -InstanceId $d.InstanceId "
@@ -57,8 +62,9 @@ def get_controllers():
                "    InstanceId=$d.InstanceId; "
                "    ProductName=$desc } }; "
                "$out | ConvertTo-Json -Compress\"")
-        r = subprocess.run(cmd, capture_output=True, text=True, shell=True, timeout=20)
-        devices = json.loads(r.stdout or "[]")
+        r = subprocess.run(cmd, capture_output=True, shell=True, timeout=100)
+        stdout = r.stdout.decode('utf-8-sig')
+        devices = json.loads(stdout or "[]")
         if isinstance(devices, dict): devices = [devices]
 
         # Build a VID/PID -> real name lookup from USB\ parent entries
@@ -126,7 +132,7 @@ class App(tk.Tk):
         self._refresh()
 
     def _refresh(self):
-        self.status.config(text="Scanning controllers...")
+        self.status.config(text="Scanning controllers. This might take a while...")
         def scan():
             self.controllers = get_controllers()
             names = [c[0] for c in self.controllers]
