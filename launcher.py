@@ -7,6 +7,14 @@ PATCH_VID_FIND     = bytes([0x3D, 0x81, 0x17, 0x00, 0x00])
 PATCH_PID_FIND     = bytes([0x3D, 0x98, 0x08, 0x00, 0x00])
 PATCH_AUTH_FIND    = bytes([0x3B, 0xC8, 0x75, 0x27])
 PATCH_AUTH_REPLACE = bytes([0x3B, 0xC8, 0x90, 0x90])
+PATCH_DEVICE_RE = re.compile(rb"vid_([0-9a-fA-F]{4})&pid_([0-9a-fA-F]{4})")
+BLE_PATH_TOKEN = b"bbab"
+# Phoenix's HID worker allocates its raw input buffer from HIDP_CAPS. The
+# wired TX16 path uses a 20-byte report; the BLE path reports 18 bytes. The
+# BLE-only patch keeps the reader buffer at 20 bytes so a normalized report
+# can be consumed without changing the wired path.
+BLE_INPUT_LENGTH_FIND = bytes([0x0F, 0xB7, 0x47, 0x20])
+BLE_INPUT_LENGTH_REPLACE = bytes([0x66, 0xB8, 0x14, 0x00])
 
 def find_all(data, pattern):
     offsets, start = [], 0
@@ -17,33 +25,173 @@ def find_all(data, pattern):
         start = idx + 1
     return offsets
 
+
+def extract_vid_pid(instance_id):
+    """Extract VID/PID from USB and Bluetooth HID instance IDs.
+
+    USB HID devices normally use ``VID_1234&PID_5678``. Bluetooth HID
+    devices exposed through HID over GATT commonly use
+    ``VID&011234_PID&5678``; the leading ``01`` identifies the Bluetooth
+    vendor/product encoding and is not part of the four-digit VID.
+    """
+    usb = re.search(r"VID_([0-9A-Fa-f]{4})&PID_([0-9A-Fa-f]{4})", instance_id)
+    if usb:
+        return usb.group(1).upper(), usb.group(2).upper()
+
+    bluetooth = re.search(
+        r"VID&01([0-9A-Fa-f]{4})_PID&([0-9A-Fa-f]{4})", instance_id
+    )
+    if bluetooth:
+        return bluetooth.group(1).upper(), bluetooth.group(2).upper()
+    return None
+
+
+def get_hidapi_controllers():
+    """Enumerate HID devices using hidapi, including Bluetooth HID devices.
+
+    hidapi sees both USB HID and HID-over-GATT devices through the same API.
+    This avoids relying on the PnP instance-ID format, which differs between
+    USB and Bluetooth and can also be unavailable to a non-elevated process.
+    """
+    try:
+        import hid
+    except ImportError:
+        return []
+
+    seen, out = set(), []
+    generic = {"", "hid-compliant game controller", "usb input device",
+               "hid-compliant device", "hid-compliant vendor-defined device"}
+    for device in hid.enumerate():
+        try:
+            vid = int(device.get("vendor_id", 0))
+            pid = int(device.get("product_id", 0))
+        except (TypeError, ValueError):
+            continue
+        if not vid or not pid or (vid, pid) in seen:
+            continue
+        seen.add((vid, pid))
+
+        manufacturer = device.get("manufacturer_string") or ""
+        product = device.get("product_string") or ""
+        name = product if product.lower() not in generic else manufacturer
+        if not name:
+            name = manufacturer or "HID device"
+        if manufacturer.strip().lower() == "elrs":
+            name = f"ELRS BLE Joystick ({product or 'HID'})"
+        out.append((f"{name} (VID={vid:04X} PID={pid:04X})",
+                    f"{vid:04X}", f"{pid:04X}"))
+    return out
+
+
+def find_patch_target(base):
+    """Find the Phoenix binary that contains the HID validation code."""
+    candidates = [base / "PhoenixRC.exe", base / "Simulator.exe"]
+    for candidate in candidates:
+        if not candidate.exists():
+            continue
+        try:
+            data = candidate.read_bytes()
+        except OSError:
+            continue
+        if (PATCH_STRING_FIND in data or PATCH_AUTH_FIND in data or
+                PATCH_DEVICE_RE.search(data)):
+            return candidate
+    # Keep a useful error path if neither binary contains a recognizable
+    # signature; PhoenixRC.exe is the actual main executable in this layout.
+    return next((p for p in candidates if p.exists()), candidates[0])
+
 def patch_exe(exe_path, vid, pid):
     vid, pid = vid.lower(), pid.lower()
     vid_int, pid_int = int(vid, 16), int(pid, 16)
     new_string  = f"vid_{vid}&pid_{pid}".encode("ascii")
-    new_vid_cmp = bytes([0x3D]) + struct.pack("<I", vid_int)
-    new_pid_cmp = bytes([0x3D]) + struct.pack("<I", pid_int)
     if len(new_string) != len(PATCH_STRING_FIND):
         return False, "VID/PID must each be exactly 4 hex characters."
+
     backup = exe_path.with_suffix(".exe.bak")
-    if not backup.exists():
-        shutil.copy2(exe_path, backup)
-    data = bytearray(backup.read_bytes())
-    for find, replace, name in [
-        (PATCH_STRING_FIND, new_string,        "VID/PID string"),
-        (PATCH_VID_FIND,    new_vid_cmp,       "VID integer"),
-        (PATCH_PID_FIND,    new_pid_cmp,       "PID integer"),
-        (PATCH_AUTH_FIND,   PATCH_AUTH_REPLACE, "Auth bypass"),
-    ]:
+
+    # Prefer the existing backup only when it still contains a recognizable
+    # device signature. If another patcher created that backup, it may no
+    # longer contain the original 1781:0898 Phoenix signature.
+    current_data = exe_path.read_bytes()
+    backup_data = backup.read_bytes() if backup.exists() else b""
+
+    def locate_pair(data):
+        """Return the first complete string/comparison signature in data."""
+        for match in PATCH_DEVICE_RE.finditer(data):
+            old_vid = match.group(1).decode("ascii").lower()
+            old_pid = match.group(2).decode("ascii").lower()
+            old_vid_cmp = bytes([0x3D]) + struct.pack("<I", int(old_vid, 16))
+            old_pid_cmp = bytes([0x3D]) + struct.pack("<I", int(old_pid, 16))
+            if old_vid_cmp in data and old_pid_cmp in data:
+                return (match.start(), match.end(), old_vid, old_pid,
+                        old_vid_cmp, old_pid_cmp)
+        return None
+
+    # Prefer a backup only when it contains a complete signature. This avoids
+    # selecting an unrelated or partially patched backup.
+    source = backup_data if locate_pair(backup_data) else current_data
+    data = bytearray(source)
+
+    # Locate the device identity currently embedded in the EXE. This supports
+    # original Phoenix files as well as EXEs already patched for USB 1209:4F54
+    # or another HID device.
+    located = locate_pair(data)
+    if located is None:
+        return False, "No recognizable Phoenix HID VID/PID signature found in the EXE."
+    string_offset, string_end, old_vid, old_pid, old_vid_cmp, old_pid_cmp = located
+
+    replacements = [
+        (old_vid_cmp, bytes([0x3D]) + struct.pack("<I", vid_int),
+         "VID integer"),
+        (old_pid_cmp, bytes([0x3D]) + struct.pack("<I", pid_int),
+         "PID integer"),
+    ]
+    # Phoenix compares the device path as a substring. USB paths contain
+    # ``vid_XXXX&pid_YYYY``; the TX16 BLE path contains ``bbab``. Keep the
+    # original string slot size and zero-fill the unused bytes.
+    path_token = (BLE_PATH_TOKEN if (vid, pid) == ("e502", "bbab")
+                  else new_string)
+    slot_size = string_end - string_offset
+    if len(path_token) > slot_size:
+        return False, "The BLE path token does not fit the EXE string slot."
+    data[string_offset:string_end] = path_token.ljust(slot_size, b"\0")
+
+    for find, replace, name in replacements:
         offsets = find_all(data, find)
         if not offsets:
             return False, f"Pattern not found: '{name}'. Wrong EXE version?"
         for off in offsets:
             data[off:off + len(replace)] = replace
+
+    # The other patcher may already have changed this branch. Accept either
+    # the original branch (patch it) or the already-patched NOP form.
+    if PATCH_AUTH_FIND in data:
+        data[:] = data.replace(PATCH_AUTH_FIND, PATCH_AUTH_REPLACE)
+    elif PATCH_AUTH_REPLACE not in data:
+        return False, "Phoenix authentication patch was not found in the EXE."
+
+    if (vid, pid) == ("e502", "bbab"):
+        offsets = find_all(data, BLE_INPUT_LENGTH_FIND)
+        if len(offsets) != 1:
+            return False, (
+                "BLE input-length patch expected one Phoenix HID allocation "
+                f"site, found {len(offsets)}. Wrong EXE version?"
+            )
+        offset = offsets[0]
+        data[offset:offset + len(BLE_INPUT_LENGTH_REPLACE)] = BLE_INPUT_LENGTH_REPLACE
+
+    if not backup.exists():
+        shutil.copy2(exe_path, backup)
     exe_path.write_bytes(data)
-    return True, "OK"
+    return True, f"OK (changed VID/PID {old_vid}:{old_pid} to {vid}:{pid})"
 
 def get_controllers():
+    # Use hidapi first. It handles both USB HID and Bluetooth HID-over-GATT,
+    # including the TX16 BLE device (ELRS VID E502 / PID BBAB).
+    hid_controllers = get_hidapi_controllers()
+    if hid_controllers:
+        return hid_controllers
+
     try:
         # Get ALL HID devices plus their BusReportedDeviceDesc
         cmd = ('powershell -NoProfile -Command "'
@@ -68,9 +216,9 @@ def get_controllers():
             iid     = d.get("InstanceId", "")
             product = d.get("ProductName") or ""
             if iid.startswith("USB\\") and product:
-                m = re.search(r"VID_([0-9A-Fa-f]{4})&PID_([0-9A-Fa-f]{4})", iid)
-                if m:
-                    key = (m.group(1).upper(), m.group(2).upper())
+                parsed = extract_vid_pid(iid)
+                if parsed:
+                    key = parsed
                     usb_names[key] = product
 
         # Now build the controller list from HID\ game controller entries
@@ -81,9 +229,9 @@ def get_controllers():
             iid      = d.get("InstanceId", "")
             friendly = d.get("FriendlyName", "")
             product  = d.get("ProductName") or ""
-            m = re.search(r"VID_([0-9A-Fa-f]{4})&PID_([0-9A-Fa-f]{4})", iid)
-            if not m: continue
-            vid, pid = m.group(1).upper(), m.group(2).upper()
+            parsed = extract_vid_pid(iid)
+            if not parsed: continue
+            vid, pid = parsed
             if (vid, pid) in seen: continue
             seen.add((vid, pid))
 
@@ -104,7 +252,7 @@ class App(tk.Tk):
 
         # Find game exe relative to launcher location
         base = Path(sys.executable).parent if getattr(sys, 'frozen', False) else Path(__file__).parent
-        self.exe_path = base / "Simulator.exe"
+        self.exe_path = find_patch_target(base)
 
         self.controllers = []
 
@@ -150,7 +298,15 @@ class App(tk.Tk):
         self.btn.config(state="disabled")
         self.status.config(text="Patching...")
         def go():
-            ok, msg = patch_exe(self.exe_path, vid, pid)
+            try:
+                ok, msg = patch_exe(self.exe_path, vid, pid)
+            except PermissionError:
+                ok, msg = False, (
+                    f"Cannot modify {self.exe_path.name}. "
+                    "Close PhoenixRC and try again."
+                )
+            except OSError as exc:
+                ok, msg = False, f"Cannot modify {self.exe_path.name}: {exc}"
             if not ok:
                 self.after(0, lambda: messagebox.showerror("Patch failed", msg))
                 self.after(0, lambda: self.btn.config(state="normal"))

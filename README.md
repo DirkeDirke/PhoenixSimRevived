@@ -1,14 +1,73 @@
-# PhoenixSimRevived
-Removes the need to use dongles for the abandonware PhoenixSim. Made because the old emu that was made never seemed to work for most people including myself. 
+# PhoenixRC TX16 Launcher
 
-# Requires PhoenixSim 6:
-Can get it from https://www.rc-thoughts.com/phoenix-sim/
+A Windows Python launcher and diagnostic toolkit for using a Radiomaster
+TX16S as a PhoenixRC controller over wired USB or ELRS BLE.
 
-# How to use:
-- Make sure you have updated PhoenixSim to version 6 following the instructions on https://www.rc-thoughts.com/phoenix-sim/
-- Put exe in the same folder as Simulator.exe (If you used the default installation path put it in the folder "C:\Program Files (x86)\PhoenixRC")
-- Run the exe.
+## Upstream attribution
 
-It will scan for devices, and then list them out. It will also try and get the names of the devices to make it easier. Just choose the controller or transmitter if it shows up and click launch!
+This project started from [effteGSX/PhoenixSimRevived](https://github.com/effteGSX/PhoenixSimRevived)
+and retains its MIT licensing and attribution. This version adds TX16S USB/BLE
+device detection, PhoenixRC compatibility patching, and HID diagnostics.
 
-If your controller/transmitter is not showing up, you can use XOutput or Joystick Gremlin to create a virtual controller. (That is what I had to do with my Spektrum DXS and SPMA5000)
+The PhoenixRC executables are third-party artifacts and are not part of this
+MIT-licensed source project.
+
+## Features
+
+- Enumerates HID controllers through `hidapi`.
+- Detects the TX16 wired device (`VID=1209 PID=4F54`).
+- Detects the TX16 ELRS BLE device (`VID=E502 PID=BBAB`).
+- Applies the PhoenixRC compatibility patch before launching PhoenixRC.
+- Preserves `PhoenixRC.exe.bak` as a rollback copy when patching.
+- Includes tools for HID descriptors, raw reports, and capture analysis.
+
+## Requirements
+
+- Windows
+- Python 3.10 or newer
+- PhoenixRC installed separately
+- `hidapi`
+
+Install the Python dependency:
+
+```powershell
+python -m pip install -r requirements.txt
+```
+
+## Run
+
+From this directory:
+
+```powershell
+python launcher.py
+```
+
+Select the TX16 device, then launch PhoenixRC. PhoenixRC should be closed
+before applying a patch because Windows may lock the executable.
+
+## Diagnostics
+
+List HID devices:
+
+```powershell
+python tx16_ble_probe.py --list
+```
+
+Show the selected device descriptor:
+
+```powershell
+python tx16_ble_probe.py --match ELRS --descriptor
+```
+
+The executable patch is intentionally specific to the PhoenixRC binary
+signature found by the launcher. A failed signature check stops without
+writing the executable.
+
+## Safety and rollback
+
+The launcher creates or uses `PhoenixRC.exe.bak` before writing a patched
+`PhoenixRC.exe`. To restore the original installation, close PhoenixRC and
+replace the patched executable with that backup using Windows Explorer.
+
+The PhoenixRC executable and controller capture files are local artifacts;
+they are excluded from Git by default.
