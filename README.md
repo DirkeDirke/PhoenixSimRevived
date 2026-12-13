@@ -3,6 +3,39 @@
 A Windows Python launcher and diagnostic toolkit for using a Radiomaster
 TX16S as a PhoenixRC controller over wired USB or ELRS BLE.
 
+##Instructions
+
+Run Phoenix DVD V5.5 setup. 
+The online updates should work when you start PhoenixRC. If not manually add all upgrade packages as instructed on https://www.rc-thoughts.com/2020/12/phoenix-sim-is-back-online/index.html (With Many Thanks, RC-Thoughts.Com!) 
+
+exit after update, and re-run until all updates are installed install, update 1..2 (v6.0.i) start phoenix...  it will tell you you need a dongle.  Bummer.  Exit Phoenix.   
+
+Enter BLE joystick mode on your radio ELRS Lua script.  
+
+Note : ensure ALL stick are centered, including the Throttle, or you 'll have calibration issues.   
+Add the BLE device to your windows Bluetooth devices. "ELRS Joystick" should be in the BT device list.  
+
+In Windows start menu run "setup usb game controllers". and Verify the Radiomaster is recognized as a BT joystick there. 
+    the BLE connection is listed as an "8 axis 8 button device"  
+    under advanced, set it as the default device.  Test will show you the joystick is working when you wiggle the sticks.  
+
+Now make a BACKUP Copy of the PhoenixRC.exe file.  (so you can revert the launcher script pach if needed)   
+
+obtain launcher.py or launcher.exe from github (https://github.com/DirkeDirke/PhoenixSimRevived) 
+
+Copy the Launcher.py (or .exe) into the Phoenix RC install directory. (The .exe. is a package of the same script, so you do not need to have Python installed)   
+Run the launcher script. select ELRS BLE joystick from the list. and select 'launch PhoenixRC"
+Go trought the setup, it will tell you no transmitter connected.  continue until you can install the other plugins,  you can do those later.  
+
+Now in PhoenixRC go to system - your transmitter  and select the 8 axis 8 button device, then 'calibrate' (start with ALL sticks centered!) 
+
+Then System your controls - New Profile -  give it a neme and quick setup - may need to play with the mapping afterwards / invert channels as needed.  
+
+Happy flying !   
+
+
+
+
 ## Upstream attribution
 
 This project started from [effteGSX/PhoenixSimRevived](https://github.com/effteGSX/PhoenixSimRevived)
