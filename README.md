@@ -3,7 +3,7 @@
 A Windows Python launcher and diagnostic toolkit for using a Radiomaster
 TX16S as a PhoenixRC controller over wired USB or ELRS BLE.
 
-##Instructions
+#Instructions
 
 Run Phoenix DVD V5.5 setup. 
 The online updates should work when you start PhoenixRC. If not manually add all upgrade packages as instructed on https://www.rc-thoughts.com/2020/12/phoenix-sim-is-back-online/index.html (With Many Thanks, RC-Thoughts.Com!) 
