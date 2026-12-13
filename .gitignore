@@ -4,4 +4,7 @@ __pycache__/
 *.log
 *.bak
 *.exe
+build/
+dist/
+*.spec
 *.cap

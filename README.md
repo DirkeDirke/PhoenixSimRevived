@@ -34,6 +34,22 @@ Install the Python dependency:
 python -m pip install -r requirements.txt
 ```
 
+## Build a standalone EXE
+
+The launcher can be distributed as a single Windows executable. The target
+computer does not need Python installed, but it still needs PhoenixRC and the
+appropriate HID permissions/drivers.
+
+From PowerShell on a build computer with Python installed, run:
+
+```powershell
+.\build_exe.ps1
+```
+
+The result is `dist\PhoenixRCLauncher.exe`. Copy that EXE to the PhoenixRC
+installation directory, next to `PhoenixRC.exe` or `Simulator.exe`, before
+running it.
+
 ## Run
 
 From this directory:

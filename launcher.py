@@ -86,6 +86,18 @@ def get_hidapi_controllers():
 def find_patch_target(base):
     """Find the Phoenix binary that contains the HID validation code."""
     candidates = [base / "PhoenixRC.exe", base / "Simulator.exe"]
+
+    def has_device_signature(data):
+        """Return whether data has a Phoenix HID string/comparison pair."""
+        for match in PATCH_DEVICE_RE.finditer(data):
+            old_vid = int(match.group(1), 16)
+            old_pid = int(match.group(2), 16)
+            vid_cmp = bytes([0x3D]) + struct.pack("<I", old_vid)
+            pid_cmp = bytes([0x3D]) + struct.pack("<I", old_pid)
+            if vid_cmp in data and pid_cmp in data:
+                return True
+        return False
+
     for candidate in candidates:
         if not candidate.exists():
             continue
@@ -94,11 +106,27 @@ def find_patch_target(base):
         except OSError:
             continue
         if (PATCH_STRING_FIND in data or PATCH_AUTH_FIND in data or
-                PATCH_DEVICE_RE.search(data)):
+                has_device_signature(data)):
             return candidate
+
+    # A successful prior run replaces the embedded device string, so the
+    # current executable no longer contains the original signature. Its
+    # rollback backup does. Prefer that executable instead of falling back to
+    # a different Phoenix binary that happens to exist in the same folder.
+    for candidate in candidates:
+        backup = candidate.with_suffix(".exe.bak")
+        if not backup.exists():
+            continue
+        try:
+            if has_device_signature(backup.read_bytes()):
+                return candidate
+        except OSError:
+            continue
+
     # Keep a useful error path if neither binary contains a recognizable
-    # signature; PhoenixRC.exe is the actual main executable in this layout.
-    return next((p for p in candidates if p.exists()), candidates[0])
+    # signature. Simulator.exe is the main executable in this installation.
+    return next((p for p in (candidates[1], candidates[0]) if p.exists()),
+                candidates[1])
 
 def patch_exe(exe_path, vid, pid):
     vid, pid = vid.lower(), pid.lower()
